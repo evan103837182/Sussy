@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rooftop Date</title>
+<style>body{margin:0;overflow:hidden;background:#000}
+#ui{position:fixed;top:10px;left:10px;color:#fff;font:16px sans-serif}</style>
+<script type="importmap">{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+"@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.0/lib/three-vrm.module.min.js"
+}}</script></head><body>
+<div id="ui"><div id="msg">Pick a .vrm model</div><input type="file" id="file"></div>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+import {VRMLoaderPlugin,VRMUtils} from '@pixiv/three-vrm';
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0a0a24);
+const camera=new THREE.PerspectiveCamera(60,1,.05,300);
+camera.position.set(0,1.55,0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.xr.enabled=true;
+document.body.append(renderer.domElement,VRButton.createButton(renderer));
+function resize(){
+  camera.aspect=innerWidth/innerHeight;
+  camera.fov=camera.aspect<1?80:60;
+  camera.updateProjectionMatrix();
+  if(!renderer.xr.isPresenting)renderer.setSize(innerWidth,innerHeight);
+}
+addEventListener('resize',resize);resize();
+
+// Rooftop and city
+scene.add(new THREE.HemisphereLight(0xaabbff,0x443355,1.6));
+const key=new THREE.DirectionalLight(0xffddbb,1.6);
+key.position.set(1,3,2);scene.add(key);
+const floor=new THREE.Mesh(new THREE.BoxGeometry(12,.2,12),
+  new THREE.MeshStandardMaterial({color:0x33334a}));
+floor.position.y=-.1;scene.add(floor);
+const cv=document.createElement('canvas');cv.width=64;cv.height=128;
+const cg=cv.getContext('2d');cg.fillStyle='#10101f';cg.fillRect(0,0,64,128);
+for(let x=4;x<64;x+=12)for(let y=4;y<128;y+=12){
+  cg.fillStyle=Math.random()<.45?'#ffd98a':'#1c1c33';cg.fillRect(x,y,6,7);}
+const winTex=new THREE.CanvasTexture(cv);
+winTex.colorSpace=THREE.SRGBColorSpace;
+const city=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
+  new THREE.MeshBasicMaterial({map:winTex}),90);
+const d=new THREE.Object3D();
+for(let i=0;i<90;i++){
+  const a=Math.random()*6.283,r=35+Math.random()*50,h=20+Math.random()*35;
+  d.position.set(Math.cos(a)*r,h/2-25,Math.sin(a)*r);
+  d.scale.set(7,h,7);d.updateMatrix();city.setMatrixAt(i,d.matrix);
+}
+scene.add(city);
+
+// Fireworks
+const fireworks=[];
+function boom(){
+  const n=120,p=new Float32Array(n*3),v=[];
+  const c=new THREE.Vector3((Math.random()-.5)*50,22+Math.random()*15,-45);
+  for(let i=0;i<n;i++){
+    c.toArray(p,i*3);
+    v.push(new THREE.Vector3().randomDirection().multiplyScalar(6+Math.random()*3));
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(p,3));
+  const m=new THREE.PointsMaterial({size:.6,transparent:true,depthWrite:false,
+    color:new THREE.Color().setHSL(Math.random(),1,.65)});
+  const o=new THREE.Points(g,m);o.frustumCulled=false;
+  scene.add(o);fireworks.push({o,v,t:0});
+}
+
+// Character
+let vrm=null,face='relaxed',talk=0;
+const msg=document.getElementById('msg');
+const loader=new GLTFLoader();
+loader.register(p=>new VRMLoaderPlugin(p));
+async function loadModel(buf){
+  msg.textContent='Loading...';
+  try{
+    const next=(await loader.parseAsync(buf,'')).userData.vrm;
+    if(!next)throw new Error('not a VRM');
+    if(vrm){scene.remove(vrm.scene);VRMUtils.deepDispose(vrm.scene);}
+    vrm=next;VRMUtils.rotateVRM0(vrm);
+    vrm.scene.position.set(0,0,-1.5);
+    vrm.scene.traverse(o=>o.frustumCulled=false);
+    const s=vrm.meta.metaVersion==='0'?1:-1;
+    const L=vrm.humanoid.getNormalizedBoneNode('leftUpperArm');
+    const R=vrm.humanoid.getNormalizedBoneNode('rightUpperArm');
+    if(L)L.rotation.z=1.25*s;
+    if(R)R.rotation.z=-1.25*s;
+    if(vrm.lookAt)vrm.lookAt.target=camera;
+    scene.add(vrm.scene);msg.textContent='';go('start');
+  }catch(e){msg.textContent='Model failed: '+e.message;}
+}
+document.getElementById('file').onchange=async e=>{
+  const f=e.target.files[0];if(f)loadModel(await f.arrayBuffer());
+};
+fetch('girl.vrm').then(async r=>{if(r.ok)loadModel(await r.arrayBuffer());})
+  .catch(()=>{});
+
+// Story: [button, mood change, next scene]
+let mood=0,node='start',hover=-1;
+const story={
+ start:{f:'happy',t:"You made it. I was about to eat all the snacks and tell people you got lost.",
+  c:[["Sorry, I wanted to look good",1,'look'],["You'd miss me",1,'miss'],["Traffic. On the stairs.",0,'miss']]},
+ look:{f:'surprised',t:"Okay, that was smooth. Annoyingly smooth. Did you practice that?",
+  c:[["In the mirror, twice",2,'snack'],["No, I'm just like this",0,'snack'],["Whatever",-2,'snack']]},
+ miss:{f:'relaxed',t:"Bold claim. I had the skyline and a family-size bag of chips.",
+  c:[["I can't compete with chips",2,'snack'],["I'm better than chips",1,'snack'],["Chips are mid",-2,'snack']]},
+ snack:{f:'happy',t:"Important question. It's 3 a.m. and you're hungry. What are we making?",
+  c:[["Grilled cheese",2,'real'],["Cereal, no bowl",1,'real'],["You're cooking, right?",-2,'real']]},
+ real:{f:'relaxed',t:"Real talk for a second. What do you want more of next year?",
+  c:[["More nights like this",2,'count'],["To be braver",2,'count'],["Money lol",0,'count']]},
+ count:{f:'surprised',t:"Wait, it's almost midnight! Any last words for this year?",
+  c:[["Glad I spent it with you",2,'end'],["Thanks for the snacks",1,'end'],["Bye, loser year",0,'end']]},
+ good:{f:'happy',t:"Happy New Year! So, second date? I already decided yes. BEST ENDING",c:[["Play again",0,'start']]},
+ mid:{f:'relaxed',t:"Happy New Year! You're weird. Text me tomorrow. CUTE ENDING",c:[["Play again",0,'start']]},
+ bad:{f:'sad',t:"Happy New Year, buddy. Pal. Friend. FRIENDZONED",c:[["Try again",0,'start']]}
+};
+const pc=document.createElement('canvas');pc.width=pc.height=1024;
+const g=pc.getContext('2d'),pt=new THREE.CanvasTexture(pc);
+pt.colorSpace=THREE.SRGBColorSpace;
+const panel=new THREE.Mesh(new THREE.PlaneGeometry(.75,.75),
+  new THREE.MeshBasicMaterial({map:pt,transparent:true}));
+panel.position.set(0,.95,-1);panel.rotation.x=-.3;
+panel.visible=false;scene.add(panel);
+function wrap(t,x,y,w,h){
+  let line='';
+  for(const k of t.split(' ')){
+    if(g.measureText(line+k).width>w){g.fillText(line,x,y);line='';y+=h;}
+    line+=k+' ';
+  }
+  g.fillText(line,x,y);
+}
+function draw(){
+  g.clearRect(0,0,1024,1024);
+  g.fillStyle='rgba(18,14,40,.92)';g.fillRect(0,0,1024,440);
+  g.fillStyle='#ff9ecb';g.font='bold 48px sans-serif';g.fillText('Nova',40,70);
+  g.fillStyle='#fff';g.font='50px sans-serif';wrap(story[node].t,40,150,940,66);
+  story[node].c.forEach((c,i)=>{
+    const y=460+i*185;
+    g.fillStyle=hover===i?'#d6488f':'#3a2d6b';g.fillRect(0,y,1024,165);
+    g.fillStyle='#fff';g.fillText(c[0],40,y+100);
+  });
+  pt.needsUpdate=true;
+}
+function go(n){
+  if(n==='start')mood=0;
+  if(n==='end'){n=mood>=7?'good':mood>=3?'mid':'bad';
+    for(let i=0;i<8;i++)setTimeout(boom,i*350);}
+  node=n;face=story[n].f;talk=2.5;hover=-1;panel.visible=true;draw();
+}
+function choose(i){const c=story[node].c[i];if(c){mood+=c[1];go(c[2]);}}
+
+// Input
+const ray=new THREE.Raycaster();
+function hit(){
+  if(!panel.visible)return -1;
+  const h=ray.intersectObject(panel)[0];if(!h)return -1;
+  const y=(1-h.uv.y)*1024-460,i=Math.floor(y/185);
+  return y>=0&&i<story[node].c.length?i:-1;
+}
+function aim(c){
+  c.updateWorldMatrix(true,false);
+  ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);
+}
+const ctrls=[0,1].map(i=>{
+  const c=renderer.xr.getController(i);
+  c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(),new THREE.Vector3(0,0,-2)]),
+    new THREE.LineBasicMaterial({color:0xff9ecb})));
+  c.addEventListener('select',()=>{aim(c);choose(hit());});
+  scene.add(c);return c;
+});
+renderer.domElement.addEventListener('pointerdown',e=>{
+  if(renderer.xr.isPresenting)return;
+  ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,
+    1-e.clientY/innerHeight*2),camera);
+  choose(hit());
+});
+
+// Loop
+const clock=new THREE.Clock();let time=0,nextBoom=2;
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.05);time+=dt;
+  if(time>nextBoom){boom();nextBoom=time+2+Math.random()*3;}
+  for(let i=fireworks.length-1;i>=0;i--){
+    const f=fireworks[i],p=f.o.geometry.attributes.position;f.t+=dt;
+    f.v.forEach((v,j)=>{v.y-=3*dt;
+      p.setXYZ(j,p.getX(j)+v.x*dt,p.getY(j)+v.y*dt,p.getZ(j)+v.z*dt);});
+    p.needsUpdate=true;f.o.material.opacity=Math.max(0,1-f.t/2.5);
+    if(f.t>2.5){scene.remove(f.o);f.o.geometry.dispose();
+      f.o.material.dispose();fireworks.splice(i,1);}
+  }
+  if(renderer.xr.isPresenting&&panel.visible){
+    let h=-1;for(const c of ctrls){aim(c);const x=hit();if(x>=0)h=x;}
+    if(h!==hover){hover=h;draw();}
+  }
+  if(vrm){
+    talk=Math.max(0,talk-dt);
+    const e=vrm.expressionManager;
+    if(e){
+      for(const n of ['happy','sad','surprised','relaxed']){
+        const v=e.getValue(n)||0;
+        e.setValue(n,v+((n===face?.6:0)-v)*Math.min(1,dt*5));
+      }
+      e.setValue('blink',time%4<.13?1:0);
+      e.setValue('aa',talk>0?Math.abs(Math.sin(time*11))*.5:0);
+    }
+    const sp=vrm.humanoid.getNormalizedBoneNode('spine');
+    const hd=vrm.humanoid.getNormalizedBoneNode('head');
+    if(sp)sp.rotation.z=Math.sin(time*.9)*.025;
+    if(hd)hd.rotation.z=Math.sin(time*.6)*.05;
+    vrm.update(dt);
+  }
+  renderer.render(scene,camera);
+});
+</script></body></html>
